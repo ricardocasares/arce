@@ -1,0 +1,4 @@
+github.com/ivov/lisette/prelude v0.13.1 h1:KfrDRD3QZHlGqiaclLjhbtfv/TihbtuP8T0IEOpIOe0=
+github.com/ivov/lisette/prelude v0.13.1/go.mod h1:FmPoVA3jzgWmewPcDkFCPV55oPupGnJAiyXxqdBtYMQ=
+github.com/ricardocasares/arce/kernel v0.1.0 h1:sXOfrl/rkExcFYOD2jR3RxXhRLY2XIc7ry+pgvTVJUw=
+github.com/ricardocasares/arce/kernel v0.1.0/go.mod h1:0FEDKaDJCxYhUKwCzgf9bTpwcAh3ohMRV/vMgMVe3So=
