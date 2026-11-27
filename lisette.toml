@@ -3,4 +3,4 @@ name = "github.com/ricardocasares/arce"
 version = "0.1.0"
 
 [dependencies.go]
-"github.com/ricardocasares/arce/kernel" = { path = "kernel" }
+"github.com/ricardocasares/arce/kernel" = "v0.1.0"
