@@ -1,0 +1,198 @@
+//! Todos backed by the server's JSON API.
+//!
+//! `init` fetches the list. During server-side rendering that request runs
+//! in-process and its response is recorded, so the page arrives with the
+//! todos already in it, and the browser replays the response instead of
+//! fetching again.
+
+import "go:strconv"
+
+import "arce"
+import "arce/cmd"
+import "arce/html"
+import "arce/json"
+
+pub struct Todo {
+  pub id: int,
+  pub title: string,
+  pub done: bool,
+}
+
+pub enum Filter {
+  All,
+  Active,
+  Done,
+}
+
+pub enum Status {
+  Loading,
+  Ready,
+  Failed(string),
+}
+
+pub struct Model {
+  todos: Slice<Todo>,
+  draft: string,
+  filter: Filter,
+  status: Status,
+}
+
+pub enum Msg {
+  Loaded(Result<Slice<Todo>, cmd.HttpError>),
+  DraftChanged(string),
+  Submit,
+  Toggle(int),
+}
+
+// ---------------------------------------------------------------------------
+// JSON, shared with the API in src/api
+// ---------------------------------------------------------------------------
+
+pub fn decoder() -> json.Decoder<Todo> {
+  json.map3(
+    |id: int, title: string, done: bool| Todo { id, title, done },
+    json.field("id", json.integer),
+    json.field("title", json.str),
+    json.field("done", json.boolean),
+  )
+}
+
+pub fn encode(todo: Todo) -> json.Value {
+  json.object([
+    ("id", json.of_int(todo.id)),
+    ("title", json.of_string(todo.title)),
+    ("done", json.of_bool(todo.done)),
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// The component
+// ---------------------------------------------------------------------------
+
+pub fn init(url: arce.Url) -> (Model, cmd.Cmd<Msg>) {
+  let model = Model {
+    todos: [],
+    draft: "",
+    filter: filter_from(url),
+    status: Status.Loading,
+  }
+  (model, cmd.get_json("/api/todos", json.list_of(decoder()), Msg.Loaded))
+}
+
+/// Applies the `?filter=` query parameter, without refetching.
+pub fn with_url(model: Model, url: arce.Url) -> Model {
+  Model { filter: filter_from(url), ..model }
+}
+
+fn filter_from(url: arce.Url) -> Filter {
+  match url.param("filter") {
+    Some("active") => Filter.Active,
+    Some("done") => Filter.Done,
+    _ => Filter.All,
+  }
+}
+
+pub fn update(msg: Msg, model: Model) -> (Model, cmd.Cmd<Msg>) {
+  match msg {
+    Msg.Loaded(Ok(todos)) => (
+      Model { todos, status: Status.Ready, ..model },
+      cmd.none(),
+    ),
+    Msg.Loaded(Err(e)) => (
+      Model { status: Status.Failed(describe(e)), ..model },
+      cmd.none(),
+    ),
+    Msg.DraftChanged(draft) => (Model { draft, ..model }, cmd.none()),
+    Msg.Submit => {
+      if model.draft == "" { return (model, cmd.none()) }
+      let body = json.object([("title", json.of_string(model.draft))])
+      let save = cmd.post_json(
+        "/api/todos",
+        body,
+        json.list_of(decoder()),
+        Msg.Loaded,
+      )
+      (Model { draft: "", ..model }, cmd.batch([save, cmd.focus("new-todo")]))
+    },
+    Msg.Toggle(id) => {
+      let body = json.object([("id", json.of_int(id))])
+      (
+        model,
+        cmd.post_json(
+          "/api/todos/toggle",
+          body,
+          json.list_of(decoder()),
+          Msg.Loaded,
+        ),
+      )
+    },
+  }
+}
+
+fn describe(e: cmd.HttpError) -> string {
+  match e {
+    cmd.HttpError.NetworkError(m) => "network error: " + m,
+    cmd.HttpError.BadStatus(code) => "the server answered " + strconv.Itoa(code),
+    cmd.HttpError.BadBody(m) => "unexpected response: " + m,
+  }
+}
+
+pub fn view(model: Model) -> html.Html<Msg> {
+  let visible = model.todos.filter(|t| match model.filter {
+    Filter.All => true,
+    Filter.Active => !t.done,
+    Filter.Done => t.done,
+  })
+  let left = model.todos.filter(|t| !t.done).length()
+  let list = match model.status {
+    Status.Loading => html.p([html.class("muted")], [html.text("Loading…")]),
+    Status.Failed(m) => html.p([html.class("error")], [html.text(m)]),
+    Status.Ready => html.ul([html.class("todos")], visible.map(view_todo)),
+  }
+  html.section([html.class("card")], [
+    html.h2([], [html.text("Todos")]),
+    html.form([html.on_submit(Msg.Submit), html.class("row")], [
+      html.input([
+        html.id("new-todo"),
+        html.placeholder("What needs doing?"),
+        html.value(model.draft),
+        html.on_input(Msg.DraftChanged),
+        html.attribute("autocomplete", "off"),
+      ]),
+      html.button([html.type_("submit"), html.disabled(model.draft == "")], [
+        html.text("Add"),
+      ]),
+    ]),
+    list,
+    html.nav([html.class("row filters")], [
+      html.span([html.class("muted")], [html.text(strconv.Itoa(left) + " left")]),
+      filter_link(model.filter, Filter.All, "/todos", "All"),
+      filter_link(model.filter, Filter.Active, "/todos?filter=active", "Active"),
+      filter_link(model.filter, Filter.Done, "/todos?filter=done", "Done"),
+    ]),
+  ])
+}
+
+fn view_todo(todo: Todo) -> html.Html<Msg> {
+  html.li([html.classes([("done", todo.done)])], [
+    html.label([], [
+      html.input([
+        html.type_("checkbox"),
+        html.checked(todo.done),
+        html.on_check(|_on: bool| Msg.Toggle(todo.id)),
+      ]),
+      html.span([], [html.text(todo.title)]),
+    ]),
+  ])
+}
+
+fn filter_link(
+  current: Filter,
+  target: Filter,
+  href: string,
+  label: string,
+) -> html.Html<Msg> {
+  html.a([html.href(href), html.classes([("active", current == target)])], [
+    html.text(label),
+  ])
+}

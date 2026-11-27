@@ -1,0 +1,66 @@
+//! A clock driven by a subscription.
+//!
+//! `init` reads the time as an effect. The server records the reading, so
+//! the page arrives showing the time, and the browser carries on from it.
+
+import "go:strconv"
+
+import "arce/cmd"
+import "arce/html"
+import "arce/sub"
+
+pub struct Model { now: int64, running: bool }
+
+pub enum Msg {
+  Tick(int64),
+  Toggle,
+}
+
+pub fn init() -> (Model, cmd.Cmd<Msg>) {
+  (Model { now: 0, running: true }, cmd.now(Msg.Tick))
+}
+
+pub fn update(msg: Msg, model: Model) -> (Model, cmd.Cmd<Msg>) {
+  match msg {
+    Msg.Tick(now) => (Model { now, ..model }, cmd.none()),
+    Msg.Toggle => (Model { running: !model.running, ..model }, cmd.none()),
+  }
+}
+
+/// While running, tick every second. Space toggles, from anywhere on the page.
+pub fn subscriptions(model: Model) -> sub.Sub<Msg> {
+  let space = sub.on_key_down(|key: string| if key == " " {
+    Some(Msg.Toggle)
+  } else {
+    None
+  })
+  if model.running {
+    sub.batch([sub.every(1000, Msg.Tick), space])
+  } else {
+    space
+  }
+}
+
+pub fn view(model: Model) -> html.Html<Msg> {
+  let label = if model.running { "Pause" } else { "Resume" }
+  html.section([html.class("card")], [
+    html.h2([], [html.text("Clock")]),
+    html.p([html.class("clock")], [html.text(format_utc(model.now))]),
+    html.div([html.class("row")], [
+      html.button([html.on_click(Msg.Toggle)], [html.text(label)]),
+      html.span([html.class("muted")], [html.text("or press space")]),
+    ]),
+  ])
+}
+
+/// `HH:MM:SS UTC`, with plain arithmetic so the bundle needs no `time` package.
+fn format_utc(ms: int64) -> string {
+  let seconds = (ms / 1000) % 86400
+  let total = seconds as int
+  two(total / 3600) + ":" + two((total / 60) % 60) + ":" + two(total % 60) +
+  " UTC"
+}
+
+fn two(n: int) -> string {
+  if n < 10 { "0" + strconv.Itoa(n) } else { strconv.Itoa(n) }
+}

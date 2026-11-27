@@ -1,0 +1,73 @@
+//! The demo's JSON API: an in-memory todo list.
+//!
+//! These routes run on the server only. When the todos page fetches them
+//! during server-side rendering, Arce calls them in-process, with no
+//! network round trip.
+
+import "go:sync"
+
+import "arce"
+import "arce/json"
+import "pages/todos"
+
+pub struct Store {
+  lock: sync.Mutex,
+  todos: mut Slice<todos.Todo>,
+  next_id: int,
+}
+
+pub fn new_store() -> mut Store {
+  Store {
+    lock: sync.Mutex { .. },
+    todos: [
+      todos.Todo { id: 1, title: "Read the Arce README", done: true },
+      todos.Todo { id: 2, title: "Write an update function", done: false },
+      todos.Todo { id: 3, title: "Ship it", done: false },
+    ],
+    next_id: 4,
+  }
+}
+
+/// Answers `/api/*` routes, and passes everything else to page rendering.
+pub fn handle(store: mut Ref<Store>, req: arce.Request) -> Option<arce.Response> {
+  if !req.Path.starts_with("/api/") { return None }
+  store.lock.Lock()
+  defer store.lock.Unlock()
+  let response = match (req.Method, req.Path) {
+    ("GET", "/api/todos") => list(store),
+    ("POST", "/api/todos") => {
+      match json.decode(json.field("title", json.str), req.Body) {
+        Ok(title) => {
+          store.todos = store.todos.append(
+            todos.Todo { id: store.next_id, title, done: false },
+          )
+          store.next_id += 1
+          list(store)
+        },
+        Err(e) => arce.text_response(400, e),
+      }
+    },
+    ("POST", "/api/todos/toggle") => {
+      match json.decode(json.field("id", json.integer), req.Body) {
+        Ok(id) => {
+          for i in 0..store.todos.length() {
+            if store.todos[i].id == id {
+              store.todos[i] = todos.Todo {
+                done: !store.todos[i].done,
+                ..store.todos[i],
+              }
+            }
+          }
+          list(store)
+        },
+        Err(e) => arce.text_response(400, e),
+      }
+    },
+    _ => arce.text_response(404, "not found"),
+  }
+  Some(response)
+}
+
+fn list(store: Ref<Store>) -> arce.Response {
+  arce.json_response(200, json.of_list(store.todos, todos.encode))
+}

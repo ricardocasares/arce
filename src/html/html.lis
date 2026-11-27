@@ -1,0 +1,199 @@
+//! Arce HTML: a typed virtual DOM in the style of Elm's `Html msg`.
+//!
+//! A view is plain data. `Html<Msg>` can only produce messages of type
+//! `Msg`, so the compiler checks that every event an element can fire
+//! is handled by `update`.
+
+/// A node in the virtual DOM: a one-word handle to an immutable `VNode`.
+///
+/// Views build many nodes. Passing them by handle rather than by value
+/// means a child list is an array of pointers, which keeps the code the
+/// compiler generates for a view, and so the browser bundle, small.
+pub struct Html<Msg> { node: Ref<VNode<Msg>> }
+
+/// What an `Html` handle points to.
+pub enum VNode<Msg> {
+  Element { tag: string, attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>> },
+  Text(string),
+}
+
+/// Reads the node behind a handle, for pattern matching.
+pub fn node_of<Msg>(html: Html<Msg>) -> VNode<Msg> {
+  html.node.*
+}
+
+/// Wraps a node in a handle.
+pub fn from_node<Msg>(node: VNode<Msg>) -> Html<Msg> {
+  let boxed = node
+  Html { node: &boxed }
+}
+
+/// An attribute, inline style or event listener on an element: a one-word
+/// handle, like `Html`. Build one with the functions in elements.lis.
+pub struct Attr<Msg> { data: Ref<AttrData<Msg>> }
+
+struct AttrData<Msg> {
+  kind: AttrKind,
+  name: string,
+  value: string,
+  decode: fn(Event) -> Option<Msg>,
+}
+
+/// The attribute value, the style value, or a listener's flags.
+/// For listeners, reads the event. Other kinds never call it.
+fn make_attr<Msg>(
+  kind: AttrKind,
+  name: string,
+  value: string,
+  decode: fn(Event) -> Option<Msg>,
+) -> Attr<Msg> {
+  let data = AttrData { kind, name, value, decode }
+  Attr { data: &data }
+}
+
+enum AttrKind {
+  Plain,
+  Style,
+  Listener,
+  Skip,
+}
+
+/// The parts of a DOM event that handlers can read.
+pub struct Event {
+  pub kind: string,
+  pub value: string,
+  pub checked: bool,
+  pub key: string,
+}
+
+/// The event type, e.g. `"click"` or `"keydown"`.
+/// `event.target.value`, for inputs, selects and textareas.
+/// `event.target.checked`, for checkboxes and radios.
+/// `event.key`, for keyboard events.
+/// Decodes an event from the wire format arce.js sends:
+/// `kind \0 checked \0 key \0 value`. The value comes last because it is
+/// the only field that can contain arbitrary text.
+pub fn decode_event(payload: string) -> Event {
+  let parts = payload.split("\u{0}")
+  let kind = parts.get(0).unwrap_or("")
+  let checked = parts.get(1).unwrap_or("") == "1"
+  let key = parts.get(2).unwrap_or("")
+  let value = if parts.length() > 3 { parts[3..].join("\u{0}") } else { "" }
+  Event { kind, value, checked, key }
+}
+
+// ---------------------------------------------------------------------------
+// Mapping, for composing views of nested components
+// ---------------------------------------------------------------------------
+
+/// Transforms the messages a view produces, as in Elm's `Html.map`.
+pub fn map<A, B>(html: Html<A>, f: fn(A) -> B) -> Html<B> {
+  match node_of(html) {
+    VNode.Text(s) => from_node(VNode.Text(s)),
+    VNode.Element { tag, attrs, children } => from_node(
+      VNode.Element {
+        tag,
+        attrs: attrs.map(|a| map_attr(a, f)),
+        children: children.map(|c| map(c, f)),
+      },
+    ),
+  }
+}
+
+/// Transforms the message an attribute produces.
+pub fn map_attr<A, B>(attr: Attr<A>, f: fn(A) -> B) -> Attr<B> {
+  let a = attr.data.*
+  let decode = a.decode
+  let mapped = match a.kind {
+    AttrKind.Listener => |e: Event| decode(e).map(f),
+    _ => ignore,
+  }
+  make_attr(a.kind, a.name, a.value, mapped)
+}
+
+fn ignore<Msg>(_e: Event) -> Option<Msg> {
+  None
+}
+
+// ---------------------------------------------------------------------------
+// Normalisation
+// ---------------------------------------------------------------------------
+
+/// Merges adjacent text nodes and drops empty ones, recursively.
+///
+/// The HTML parser does the same to server-rendered markup, so the virtual
+/// DOM must match it exactly for hydration and path-based patches to line up.
+pub fn normalize<Msg>(nodes: Slice<Html<Msg>>) -> Slice<Html<Msg>> {
+  let mut out = Slice.new<Html<Msg>>()
+  let mut pending = ""
+  for html in nodes {
+    match node_of(html) {
+      VNode.Text(s) => pending += s,
+      VNode.Element { tag, attrs, children } => {
+        if pending != "" {
+          out = out.append(from_node(VNode.Text(pending)))
+          pending = ""
+        }
+        out = out.append(from_node(
+          VNode.Element { tag, attrs, children: normalize(children) },
+        ))
+      },
+    }
+  }
+  if pending != "" { out = out.append(from_node(VNode.Text(pending))) }
+  out
+}
+
+/// Flattens an element's attributes into the DOM attributes they produce.
+///
+/// `class` values are joined with spaces, `style` entries are combined into
+/// one `style` attribute, and event listeners become `data-on-<event>`
+/// markers. arce.js reads those markers to delegate events, and their value
+/// holds the flags: `p` for prevent default and `s` for stop propagation.
+pub fn dom_attrs<Msg>(attrs: Slice<Attr<Msg>>) -> Slice<(string, string)> {
+  let mut out = Slice.new<(string, string)>()
+  let add = |name: string, value: string, sep: string| {
+    for i in 0..out.length() {
+      if out[i].0 == name {
+        let existing = out[i].1
+        let merged = if existing == "" || sep == "" {
+          value
+        } else {
+          existing + sep + value
+        }
+        out[i] = (name, merged)
+        return
+      }
+    }
+    out = out.append((name, value))
+  }
+  for handle in attrs {
+    let attr = handle.data.*
+    match attr.kind {
+      AttrKind.Plain => {
+        if attr.name != "class" {
+          add(attr.name, attr.value, "")
+        } else if attr.value != "" { add("class", attr.value, " ") }
+      },
+      AttrKind.Style => add("style", attr.name + ":" + attr.value, ";"),
+      AttrKind.Listener => add("data-on-" + attr.name, attr.value, ""),
+      AttrKind.Skip => (),
+    }
+  }
+  out
+}
+
+/// An element's event listeners, in order. When an element listens for the
+/// same event twice, the browser keeps the last one.
+pub fn listeners<Msg>(
+  attrs: Slice<Attr<Msg>>,
+) -> Slice<(string, fn(Event) -> Option<Msg>)> {
+  let mut out = Slice.new<(string, fn(Event) -> Option<Msg>)>()
+  for handle in attrs {
+    let attr = handle.data.*
+    if attr.kind == AttrKind.Listener {
+      out = out.append((attr.name, attr.decode))
+    }
+  }
+  out
+}

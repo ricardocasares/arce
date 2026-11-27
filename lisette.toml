@@ -1,0 +1,6 @@
+[project]
+name = "github.com/ricardocasares/arce"
+version = "0.1.0"
+
+[dependencies.go]
+"github.com/ricardocasares/arce/kernel" = { path = "kernel" }

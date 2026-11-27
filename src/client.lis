@@ -1,0 +1,209 @@
+// The browser driver.
+//
+// As in Elm, the Lisette side owns the model and computes views, and the
+// JavaScript kernel (arce.js) owns the DOM: it diffs each new view against
+// the previous one and patches the page. Keeping DOM work in JavaScript is
+// what keeps the WebAssembly bundle small.
+//
+// arce.js sends messages as NUL-separated fields:
+//
+//     j      seq  payload                    a result the server recorded
+//     boot   href                            start, after all journal entries
+//     event  id   kind checked key value     listener `id` fired
+//     result seq  payload                    an effect finished
+//     url    href                            the URL changed
+//     sub    key  payload                    a subscription fired
+//
+// Each message is answered with one JSON array of operations:
+//
+//     ["view", title, tree, subs]   the page after this update
+//     ["fx", seq, kind, args...]    an effect to run
+//
+// A tree is a list of nodes. A text node is a string, and an element is
+// `[tag, [name, value, ...], children, [event, listener id, ...]]`.
+// Listener ids number the listeners in view order, so a click comes back
+// as an index into this render's listener table.
+
+import "go:github.com/ricardocasares/arce/kernel"
+import "go:strconv"
+import "go:strings"
+
+import "cmd"
+import "html"
+import "json"
+import "sub"
+
+struct Session<Model, Msg> {
+  rt: mut Runtime<Model, Msg>,
+  listeners: Slice<fn(html.Event) -> Option<Msg>>,
+  subs: Slice<(string, fn(string) -> Option<Msg>)>,
+}
+
+/// This render's listeners, indexed by listener id.
+/// This render's subscriptions: source key and decoder.
+fn start_client<Model, Msg>(app: App<Model, Msg>) {
+  let mut journal = Slice.new<(int, string)>()
+  let mut sessions = Slice.new<mut Session<Model, Msg>>()
+  kernel.Listen(|raw: string| {
+    let parts = strings.SplitN(raw, "\u{0}", 3)
+    let kind = parts[0]
+    let first = parts.get(1).unwrap_or("")
+    let rest = parts.get(2).unwrap_or("")
+    if kind == "j" {
+      journal = journal.append((
+        json.parse_int(first).unwrap_or(-1) as int,
+        rest,
+      ))
+    } else if kind == "boot" {
+      if sessions.is_empty() {
+        sessions = sessions.append(boot(app, first, journal))
+        journal = Slice.new<(int, string)>()
+      }
+    } else if !sessions.is_empty() { sessions[0].receive(kind, first, rest) }
+  })
+}
+
+fn boot<Model, Msg>(
+  app: App<Model, Msg>,
+  href: string,
+  journal: Slice<(int, string)>,
+) -> mut Session<Model, Msg> {
+  // Re-run init, then replay the effect results the server recorded. With
+  // pure `init` and `update`, this reaches the model the server rendered,
+  // without fetching anything again. arce.js then checks the server's DOM
+  // against the first view and repairs any difference.
+  let mut rt = start_runtime(app, parse_url(href))
+  for (seq, payload) in journal {
+    rt.resolve(seq, payload)
+  }
+  let mut session = Session {
+    rt,
+    listeners: Slice.new<fn(html.Event) -> Option<Msg>>(),
+    subs: Slice.new<(string, fn(string) -> Option<Msg>)>(),
+  }
+  session.render(journal.map(|entry| entry.0))
+  session
+}
+
+impl<Model, Msg> Session<Model, Msg> {
+  fn receive(self: mut Ref<Self>, kind: string, first: string, rest: string) {
+    if kind == "event" {
+      let Some(id) = json.parse_int(first) else {
+        return
+      }
+      let Some(decode) = self.listeners.get(id as int) else {
+        return
+      }
+      let Some(msg) = decode(html.decode_event(rest)) else {
+        return
+      }
+      self.rt.dispatch(msg)
+    } else if kind == "result" {
+      let Some(seq) = json.parse_int(first) else {
+        return
+      }
+      self.rt.resolve(seq as int, rest)
+    } else if kind == "url" {
+      let msg = self.rt.app.on_url_change(parse_url(first))
+      self.rt.dispatch(msg)
+    } else if kind == "sub" {
+      for (key, decode) in self.subs {
+        if key == first {
+          if let Some(msg) = decode(rest) { self.rt.dispatch(msg) }
+        }
+      }
+    }
+    self.render([])
+  }
+
+  /// Sends the current view and subscriptions, and any new effects except
+  /// those already settled by replay.
+  fn render(self: mut Ref<Self>, replayed: Slice<int>) {
+    let doc = self.rt.app.view(self.rt.model)
+    let mut listeners = Slice.new<fn(html.Event) -> Option<Msg>>()
+    let mut parts = Slice.new<string>()
+    parts = parts.append("[[\"view\",", json.quote(doc.title), ",")
+    write_nodes(doc.body, &parts, &listeners)
+    parts = parts.append(",[")
+
+    let mut subs = Slice.new<(string, fn(string) -> Option<Msg>)>()
+    for (source, decode) in sub.flatten(self.rt.app.subscriptions(self.rt.model)) {
+      let key = sub.key(source)
+      let (kind, arg) = match source {
+        sub.Source.Every(ms) => ("every", strconv.Itoa(ms)),
+        sub.Source.Window(event) => ("window", event),
+        sub.Source.Port(name) => ("port", name),
+      }
+      let sep = if subs.is_empty() { "[" } else { ",[" }
+      parts = parts.append(
+        sep,
+        json.quote(key),
+        ",\"",
+        kind,
+        "\",",
+        json.quote(arg),
+        "]",
+      )
+      subs = subs.append((key, decode))
+    }
+    parts = parts.append("]]")
+
+    for (seq, effect) in self.rt.take_issued() {
+      if replayed.contains(seq) { continue }
+      parts = parts.append(
+        ",[\"fx\",",
+        strconv.Itoa(seq),
+        ",",
+        json.quote(effect.kind),
+      )
+      for arg in effect.args {
+        parts = parts.append(",", json.quote(arg))
+      }
+      parts = parts.append("]")
+      if !cmd.reports_back(effect) { self.rt.forget(seq) }
+    }
+    parts = parts.append("]")
+
+    self.listeners = listeners
+    self.subs = subs
+    kernel.Send(parts.join(""))
+  }
+}
+
+/// Writes nodes in the wire format described at the top of this file,
+/// collecting listeners in view order.
+fn write_nodes<Msg>(
+  nodes: Slice<html.Html<Msg>>,
+  out: mut Ref<mut Slice<string>>,
+  listeners: mut Ref<mut Slice<fn(html.Event) -> Option<Msg>>>,
+) {
+  out.* = out.*.append("[")
+  for (i, node) in nodes.enumerate() {
+    if i > 0 { out.* = out.*.append(",") }
+    match html.node_of(node) {
+      html.VNode.Text(s) => out.* = out.*.append(json.quote(s)),
+      html.VNode.Element { tag, attrs, children } => {
+        out.* = out.*.append("[", json.quote(tag), ",[")
+        for (j, (name, value)) in html.dom_attrs(attrs).enumerate() {
+          let sep = if j > 0 { "," } else { "" }
+          out.* = out.*.append(sep, json.quote(name), ",", json.quote(value))
+        }
+        out.* = out.*.append("],")
+        write_nodes(children, out, listeners)
+        out.* = out.*.append(",[")
+        for (j, (event, decode)) in html.listeners(attrs).enumerate() {
+          let sep = if j > 0 { "," } else { "" }
+          out.* = out.*.append(
+            sep,
+            json.quote(event),
+            ",",
+            strconv.Itoa(listeners.*.length()),
+          )
+          listeners.* = listeners.*.append(decode)
+        }
+        out.* = out.*.append("]]")
+      },
+    }
+  }
+  out.* = out.*.append("]")
+}

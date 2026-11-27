@@ -1,0 +1,629 @@
+//! Arce JSON: values, a small parser, an encoder and Elm-style decoders.
+//!
+//! The browser bundle never links `encoding/json` or `reflect`. Data
+//! crosses the boundary through explicit decoders, as in Elm's
+//! `Json.Decode`, so a malformed response becomes an `Err`, never a crash.
+
+import "go:math"
+import "go:strconv"
+import "go:strings"
+
+/// A JSON value. Object keys keep their source order.
+///
+/// Numbers keep their source text. They convert only when decoded, so
+/// large integers stay exact, and float conversion, which is costly in the
+/// browser bundle, is linked only by apps that decode or encode floats.
+pub enum Value {
+  Null,
+  Bool(bool),
+  Number(string),
+  Str(string),
+  List(Slice<Value>),
+  Object(Slice<(string, Value)>),
+}
+
+/// A decoder turns a `Value` into a `T`, or explains why it cannot. Build
+/// one from `Str()`, `Integer()`, `Field(...)`, `Map3(...)` and friends.
+pub struct Decoder<T> {
+  run: fn(Value) -> Result<T, string>,
+}
+
+fn decoder<T>(run: fn(Value) -> Result<T, string>) -> Decoder<T> {
+  Decoder { run }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+/// Parses a JSON document.
+pub fn parse(src: string) -> Result<Value, string> {
+  let mut p = Parser { src: src.bytes(), pos: 0 }
+  p.skip_ws()
+  let value = p.value()?
+  p.skip_ws()
+  if p.pos != p.src.length() {
+    return Err("unexpected trailing input at byte " + strconv.Itoa(p.pos))
+  }
+  Ok(value)
+}
+
+struct Parser { src: Slice<byte>, pos: int }
+
+impl Parser {
+  fn peek(self: Ref<Parser>) -> byte {
+    if self.pos < self.src.length() { self.src[self.pos] } else { 0 }
+  }
+
+  fn skip_ws(self: mut Ref<Parser>) {
+    while self.pos < self.src.length() {
+      let c = self.src[self.pos]
+      if c == 32 || c == 9 || c == 10 || c == 13 {
+        self.pos += 1
+      } else {
+        return
+      }
+    }
+  }
+
+  fn fail(self: Ref<Parser>, what: string) -> string {
+    "expected " + what + " at byte " + strconv.Itoa(self.pos)
+  }
+
+  fn has_prefix(self: Ref<Parser>, word: string) -> bool {
+    let end = self.pos + word.length()
+    end <= self.src.length() && (self.src[self.pos..end] as string) == word
+  }
+
+  fn literal(
+    self: mut Ref<Parser>,
+    word: string,
+    value: Value,
+  ) -> Result<Value, string> {
+    if self.has_prefix(word) {
+      self.pos += word.length()
+      Ok(value)
+    } else {
+      Err(self.fail(word))
+    }
+  }
+
+  fn value(self: mut Ref<Parser>) -> Result<Value, string> {
+    let c = self.peek()
+    if c == 123 {
+      self.object()
+    } else if c == 91 {
+      self.list()
+    } else if c == 34 {
+      let s = self.read_string()?
+      Ok(Value.Str(s))
+    } else if c == 116 {
+      self.literal("true", Value.Bool(true))
+    } else if c == 102 {
+      self.literal("false", Value.Bool(false))
+    } else if c == 110 {
+      self.literal("null", Value.Null)
+    } else {
+      self.number()
+    }
+  }
+
+  /// Scans a number per the JSON grammar: `-? int frac? exp?`.
+  fn number(self: mut Ref<Parser>) -> Result<Value, string> {
+    let start = self.pos
+    if self.peek() == 45 { self.pos += 1 }
+    if self.digits() == 0 { return Err(self.fail("a value")) }
+    if self.peek() == 46 {
+      self.pos += 1
+      if self.digits() == 0 { return Err(self.fail("a digit")) }
+    }
+    let e = self.peek()
+    if e == 101 || e == 69 {
+      self.pos += 1
+      let sign = self.peek()
+      if sign == 43 || sign == 45 { self.pos += 1 }
+      if self.digits() == 0 { return Err(self.fail("a digit")) }
+    }
+    Ok(Value.Number(self.src[start..self.pos] as string))
+  }
+
+  fn digits(self: mut Ref<Parser>) -> int {
+    let start = self.pos
+    while self.pos < self.src.length() && self.src[self.pos] >= 48 && self.src[self.pos] <= 57 {
+      self.pos += 1
+    }
+    self.pos - start
+  }
+
+  fn read_string(self: mut Ref<Parser>) -> Result<string, string> {
+    // Caller guarantees the opening quote.
+    self.pos += 1
+    let mut out = Slice.new<byte>()
+    let mut run = self.pos
+    loop {
+      if self.pos >= self.src.length() {
+        return Err(self.fail("closing quote"))
+      }
+      let c = self.src[self.pos]
+      if c == 34 {
+        out = out.append(self.src[run..self.pos]...)
+        self.pos += 1
+        return Ok(out as string)
+      }
+      if c != 92 {
+        self.pos += 1
+        continue
+      }
+      out = out.append(self.src[run..self.pos]...)
+      self.pos += 1
+      let esc = self.peek()
+      self.pos += 1
+      if esc == 117 {
+        let r = self.unicode_escape()?
+        let rs: Slice<rune> = [r]
+        let encoded = rs as string
+        out = out.append(encoded.bytes()...)
+      } else {
+        let decoded: byte = match esc {
+          110 => 10,
+          116 => 9,
+          114 => 13,
+          98 => 8,
+          102 => 12,
+          _ => esc,
+        }
+        out = out.append(decoded)
+      }
+      run = self.pos
+    }
+  }
+
+  fn hex4(self: mut Ref<Parser>) -> Result<int, string> {
+    if self.pos + 4 > self.src.length() {
+      return Err(self.fail("four hex digits"))
+    }
+    let mut n = 0
+    for i in 0..4 {
+      let d = hex_digit(self.src[self.pos + i])
+      if d < 0 { return Err(self.fail("four hex digits")) }
+      n = n * 16 + d
+    }
+    self.pos += 4
+    Ok(n)
+  }
+
+  fn unicode_escape(self: mut Ref<Parser>) -> Result<rune, string> {
+    let hi = self.hex4()?
+    // A high surrogate must pair with a following \uDC00-\uDFFF escape.
+    if hi >= 55296 && hi <= 56319 && self.has_prefix("\\u") {
+      self.pos += 2
+      let lo = self.hex4()?
+      if lo >= 56320 && lo <= 57343 {
+        let combined = 65536 + (hi - 55296) * 1024 + (lo - 56320)
+        return Ok(combined as rune)
+      }
+      return Ok(65533 as rune)
+    }
+    Ok(hi as rune)
+  }
+
+  fn list(self: mut Ref<Parser>) -> Result<Value, string> {
+    self.pos += 1
+    let mut items = Slice.new<Value>()
+    self.skip_ws()
+    if self.peek() == 93 {
+      self.pos += 1
+      return Ok(Value.List(items))
+    }
+    loop {
+      self.skip_ws()
+      let item = self.value()?
+      items = items.append(item)
+      self.skip_ws()
+      let c = self.peek()
+      self.pos += 1
+      if c == 93 { return Ok(Value.List(items)) }
+      if c != 44 {
+        self.pos -= 1
+        return Err(self.fail("',' or ']'"))
+      }
+    }
+  }
+
+  fn object(self: mut Ref<Parser>) -> Result<Value, string> {
+    self.pos += 1
+    let mut fields = Slice.new<(string, Value)>()
+    self.skip_ws()
+    if self.peek() == 125 {
+      self.pos += 1
+      return Ok(Value.Object(fields))
+    }
+    loop {
+      self.skip_ws()
+      if self.peek() != 34 { return Err(self.fail("an object key")) }
+      let key = self.read_string()?
+      self.skip_ws()
+      if self.peek() != 58 { return Err(self.fail("':'")) }
+      self.pos += 1
+      self.skip_ws()
+      let item = self.value()?
+      fields = fields.append((key, item))
+      self.skip_ws()
+      let c = self.peek()
+      self.pos += 1
+      if c == 125 { return Ok(Value.Object(fields)) }
+      if c != 44 {
+        self.pos -= 1
+        return Err(self.fail("',' or '}'"))
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Number parsing
+// ---------------------------------------------------------------------------
+//
+// Small replacements for `strconv.Atoi` and friends. Under TinyGo, strconv's
+// error handling links in reflection, which would cost several kilobytes of
+// the browser bundle.
+
+/// Parses a decimal integer with an optional leading `-`.
+pub fn parse_int(s: string) -> Option<int64> {
+  let n = s.length()
+  if n == 0 || n > 19 { return None }
+  let negative = s.byte_at(0) == 45
+  let start = if negative { 1 } else { 0 }
+  if start == n { return None }
+  let mut value: int64 = 0
+  for i in start..n {
+    let c = s.byte_at(i)
+    if c < 48 || c > 57 { return None }
+    let digit = c - 48
+    value = value * 10 + (digit as int64)
+  }
+  let signed = if negative { -value } else { value }
+  Some(signed)
+}
+
+/// The value of a hexadecimal digit, or -1.
+pub fn hex_digit(c: byte) -> int {
+  let n = c as int
+  if n >= 48 && n <= 57 {
+    n - 48
+  } else if n >= 97 && n <= 102 {
+    n - 87
+  } else if n >= 65 && n <= 70 { n - 55 } else { -1 }
+}
+
+// ---------------------------------------------------------------------------
+// Encoding
+// ---------------------------------------------------------------------------
+
+/// Encodes a value as compact JSON.
+pub fn encode(value: Value) -> string {
+  match value {
+    Value.Null => "null",
+    Value.Bool(b) => if b { "true" } else { "false" },
+    Value.Number(raw) => raw,
+    Value.Str(s) => quote(s),
+    Value.List(items) => "[" + items.map(encode).join(",") + "]",
+    Value.Object(fields) => {
+      let parts = fields.map(|field| quote(field.0) + ":" + encode(field.1))
+      "{" + parts.join(",") + "}"
+    },
+  }
+}
+
+/// Quotes a string as a JSON string literal. `<`, `>` and `&` are escaped
+/// too, so the output is safe inside an HTML `<script>` element.
+pub fn quote(s: string) -> string {
+  let mut out = Slice.new<byte>()
+  out = out.append(34)
+  let mut run = 0
+  let hex = "0123456789abcdef"
+  let bytes = s.bytes()
+  for i in 0..bytes.length() {
+    let c = bytes[i]
+    let plain = c >= 32 && c != 34 && c != 92 && c != 60 && c != 62 && c != 38
+    if plain { continue }
+    out = out.append(bytes[run..i]...)
+    run = i + 1
+    if c == 34 {
+      out = out.append(92, 34)
+    } else if c == 92 {
+      out = out.append(92, 92)
+    } else if c == 10 {
+      out = out.append(92, 110)
+    } else if c == 13 {
+      out = out.append(92, 114)
+    } else if c == 9 {
+      out = out.append(92, 116)
+    } else {
+      let hi = (c >> 4) as int
+      let lo = (c & 15) as int
+      out = out.append(92, 117, 48, 48, hex.byte_at(hi), hex.byte_at(lo))
+    }
+  }
+  out = out.append(bytes[run..]...)
+  out = out.append(34)
+  out as string
+}
+
+// ---------------------------------------------------------------------------
+// Value builders, for encoding
+// ---------------------------------------------------------------------------
+
+/// One key and value of a JSON object.
+pub struct Member {
+  pub key: string,
+  pub value: Value,
+}
+
+/// A key and value, for `Object`.
+pub fn entry(key: string, value: Value) -> Member {
+  Member { key, value }
+}
+
+/// Builds a JSON object. Keys keep their order.
+pub fn object(entries: Slice<Member>) -> Value {
+  Value.Object(entries.map(|e| (e.key, e.value)))
+}
+
+/// Builds a JSON string.
+pub fn of_string(s: string) -> Value {
+  Value.Str(s)
+}
+
+/// Builds a JSON number from an `int`.
+pub fn of_int(n: int) -> Value {
+  Value.Number(strconv.Itoa(n))
+}
+
+/// Builds a JSON number from a `float64`. Non-finite values become `null`.
+pub fn of_float(f: float64) -> Value {
+  if math.IsNaN(f) || math.IsInf(f, 0) {
+    return Value.Null
+  }
+  let g: byte = "g".byte_at(0)
+  Value.Number(strconv.FormatFloat(f, g, -1, 64))
+}
+
+/// Builds a JSON boolean.
+pub fn of_bool(b: bool) -> Value {
+  Value.Bool(b)
+}
+
+/// Builds `null`.
+pub fn null() -> Value {
+  Value.Null
+}
+
+/// Builds a JSON array by encoding each item.
+pub fn of_list<T>(items: Slice<T>, encoder: fn(T) -> Value) -> Value {
+  Value.List(items.map(encoder))
+}
+
+// ---------------------------------------------------------------------------
+// Decoders, as in Elm's Json.Decode
+// ---------------------------------------------------------------------------
+
+/// Parses `src` and decodes it, or gives `None` if either step fails.
+/// `DecodeError` says why.
+pub fn decode<T>(d: Decoder<T>, src: string) -> Option<T> {
+  decode_result(d, src).ok()
+}
+
+/// Why `Decode` failed, or `""` when it succeeds.
+pub fn decode_error<T>(d: Decoder<T>, src: string) -> string {
+  match decode_result(d, src) {
+    Ok(_) => "",
+    Err(e) => e,
+  }
+}
+
+/// Parses and decodes, with the reason for any failure. For use inside
+/// Arce: `Result` does not cross into apps.
+pub fn decode_result<T>(d: Decoder<T>, src: string) -> Result<T, string> {
+  let value = parse(src)?
+  d.run(value)
+}
+
+/// Runs a decoder on a value already parsed.
+pub fn decode_value<T>(d: Decoder<T>, value: Value) -> Option<T> {
+  d.run(value).ok()
+}
+
+/// Decodes a JSON string.
+pub fn str() -> Decoder<string> {
+  decoder(|value: Value| match value {
+    Value.Str(s) => Ok(s),
+    _ => Err("expected a string"),
+  })
+}
+
+/// Decodes a JSON number with no fractional part. `3.0` counts as `3`.
+pub fn integer() -> Decoder<int> {
+  decoder(read_integer)
+}
+
+fn read_integer(value: Value) -> Result<int, string> {
+  let Value.Number(raw) = value else { return Err("expected an integer") }
+  let whole = match strings.Index(raw, ".") {
+    Some(dot) => {
+      let bytes = raw.bytes()
+      let fraction = bytes[dot + 1..] as string
+      if strings.Trim(fraction, "0") != "" {
+        return Err("expected an integer, got " + raw)
+      }
+      bytes[..dot] as string
+    },
+    None => raw,
+  }
+  match parse_int(whole) {
+    Some(n) => Ok(n as int),
+    None => Err("expected an integer, got " + raw),
+  }
+}
+
+/// Decodes any JSON number.
+pub fn float() -> Decoder<float64> {
+  decoder(|value: Value| {
+    let Value.Number(raw) = value else { return Err("expected a number") }
+    match strconv.ParseFloat(raw, 64) {
+      Ok(f) => Ok(f),
+      Err(_) => Err("expected a number, got " + raw),
+    }
+  })
+}
+
+/// Decodes a JSON boolean.
+pub fn boolean() -> Decoder<bool> {
+  decoder(|value: Value| match value {
+    Value.Bool(b) => Ok(b),
+    _ => Err("expected a boolean"),
+  })
+}
+
+/// Passes the raw value through.
+pub fn raw() -> Decoder<Value> {
+  decoder(Ok)
+}
+
+/// Decodes the field `name` of an object with `d`.
+pub fn field<T>(name: string, d: Decoder<T>) -> Decoder<T> {
+  decoder(|value: Value| {
+    match lookup(value, name) {
+      Some(found) => match d.run(found) {
+        Ok(v) => Ok(v),
+        Err(e) => Err("at field '" + name + "': " + e),
+      },
+      None => Err("missing field '" + name + "'"),
+    }
+  })
+}
+
+/// Decodes the field `name` with `d`, or gives `fallback` when the field
+/// is missing or `null`.
+pub fn field_or<T>(name: string, fallback: T, d: Decoder<T>) -> Decoder<T> {
+  decoder(|value: Value| {
+    match lookup(value, name) {
+      Some(Value.Null) | None => Ok(fallback),
+      Some(found) => match d.run(found) {
+        Ok(v) => Ok(v),
+        Err(e) => Err("at field '" + name + "': " + e),
+      },
+    }
+  })
+}
+
+fn lookup(value: Value, name: string) -> Option<Value> {
+  let Value.Object(fields) = value else { return None }
+  let mut i = fields.length() - 1
+  while i >= 0 {
+    if fields[i].0 == name {
+      return Some(fields[i].1)
+    }
+    i -= 1
+  }
+  None
+}
+
+/// Decodes a JSON array, running `d` on every item.
+pub fn list_of<T>(d: Decoder<T>) -> Decoder<Slice<T>> {
+  decoder(|value: Value| {
+    let Value.List(items) = value else { return Err("expected an array") }
+    let mut out = Slice.new<T>()
+    for (i, item) in items.enumerate() {
+      match d.run(item) {
+        Ok(v) => out = out.append(v),
+        Err(e) => return Err("at index " + strconv.Itoa(i) + ": " + e),
+      }
+    }
+    Ok(out)
+  })
+}
+
+/// Decodes `null` as `fallback`, and anything else with `d`.
+pub fn null_or<T>(fallback: T, d: Decoder<T>) -> Decoder<T> {
+  decoder(|value: Value| match value {
+    Value.Null => Ok(fallback),
+    _ => d.run(value),
+  })
+}
+
+/// Always succeeds with `v`.
+pub fn succeed<T>(v: T) -> Decoder<T> {
+  decoder(|_value: Value| Ok(v))
+}
+
+/// Always fails with `message`.
+pub fn fail<T>(message: string) -> Decoder<T> {
+  decoder(|_value: Value| Err(message))
+}
+
+/// Transforms the result of a decoder.
+pub fn map<A, B>(f: fn(A) -> B, d: Decoder<A>) -> Decoder<B> {
+  decoder(|value: Value| {
+    let a = d.run(value)?
+    Ok(f(a))
+  })
+}
+
+/// Combines two decoders, as in Elm's `Json.Decode.map2`.
+pub fn map2<A, B, C>(f: fn(A, B) -> C, da: Decoder<A>, db: Decoder<B>) -> Decoder<C> {
+  decoder(|value: Value| {
+    let a = da.run(value)?
+    let b = db.run(value)?
+    Ok(f(a, b))
+  })
+}
+
+/// Combines three decoders.
+pub fn map3<A, B, C, D>(f: fn(A, B, C) -> D, da: Decoder<A>, db: Decoder<B>, dc: Decoder<C>) -> Decoder<D> {
+  decoder(|value: Value| {
+    let a = da.run(value)?
+    let b = db.run(value)?
+    let c = dc.run(value)?
+    Ok(f(a, b, c))
+  })
+}
+
+/// Combines four decoders.
+pub fn map4<A, B, C, D, E>(
+  f: fn(A, B, C, D) -> E,
+  da: Decoder<A>,
+  db: Decoder<B>,
+  dc: Decoder<C>,
+  dd: Decoder<D>,
+) -> Decoder<E> {
+  decoder(|value: Value| {
+    let a = da.run(value)?
+    let b = db.run(value)?
+    let c = dc.run(value)?
+    let d = dd.run(value)?
+    Ok(f(a, b, c, d))
+  })
+}
+
+/// Picks the next decoder based on an earlier result.
+pub fn and_then<A, B>(f: fn(A) -> Decoder<B>, d: Decoder<A>) -> Decoder<B> {
+  decoder(|value: Value| {
+    let a = d.run(value)?
+    f(a).run(value)
+  })
+}
+
+/// Tries each decoder in order and keeps the first success.
+pub fn one_of<T>(decoders: Slice<Decoder<T>>) -> Decoder<T> {
+  decoder(|value: Value| {
+    let mut errors = Slice.new<string>()
+    for d in decoders {
+      match d.run(value) {
+        Ok(v) => return Ok(v),
+        Err(e) => errors = errors.append(e),
+      }
+    }
+    Err("no decoder matched: " + errors.join("; "))
+  })
+}

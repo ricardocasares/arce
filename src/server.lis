@@ -1,0 +1,161 @@
+// The server driver: renders pages, and records the effects that rendering
+// needed so the browser can replay them.
+
+import "go:github.com/ricardocasares/arce/kernel"
+import "go:strconv"
+
+import "cmd"
+import "html"
+import "json"
+
+/// Rounds of effects SSR will follow before sending the page anyway.
+const MAX_ROUNDS = 16
+
+fn serve<Model, Msg>(app: App<Model, Msg>, config: Config) {
+  let failure = kernel.Serve(config.addr, config.public, |req: Request| handle(
+    app,
+    config,
+    req,
+  ))
+  kernel.Log(failure)
+}
+
+fn handle<Model, Msg>(
+  app: App<Model, Msg>,
+  config: Config,
+  req: Request,
+) -> Response {
+  if let Some(res) = api_route(config, req) { return res }
+  if req.Method != "GET" && req.Method != "HEAD" {
+    return text_response(405, "method not allowed")
+  }
+  render_page(app, config, req)
+}
+
+/// Renders the page for a request: runs `init`, follows server-side effects
+/// until they settle or time out, then renders `view`.
+fn render_page<Model, Msg>(
+  app: App<Model, Msg>,
+  config: Config,
+  req: Request,
+) -> Response {
+  let href = if req.Query == "" { req.Path } else { req.Path + "?" + req.Query }
+  let mut rt = start_runtime(app, parse_url(href))
+  let journal = settle(&rt, config, req.Host)
+
+  let doc = app.view(rt.model)
+  let body = html.render_all(html.normalize(doc.body))
+  let entries = journal.map(
+    |entry| "[" + strconv.Itoa(entry.0) + "," + json.quote(entry.1) + "]",
+  )
+  let page = [
+    "<!doctype html><html lang=\"",
+    html.escape_attr(config.lang),
+    "\"><head>",
+    "<meta charset=\"utf-8\">",
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+    "<title>",
+    html.escape_text(doc.title),
+    "</title>",
+    "<link rel=\"preload\" href=\"/_arce/app.wasm\" as=\"fetch\" type=\"application/wasm\" crossorigin>",
+    config.head,
+    "</head><body>",
+    "<div id=\"arce\">",
+    body,
+    "</div>",
+    "<script id=\"arce-journal\" type=\"application/json\">[",
+    entries.join(","),
+    "]</script>",
+    "<script src=\"/_arce/arce.js\" defer></script>",
+    "</body></html>",
+  ]
+  Response {
+    Status: 200,
+    ContentType: "text/html; charset=utf-8",
+    Body: page.join(""),
+    Location: "",
+  }
+}
+
+/// Runs server-side effects in rounds. Each round starts every pending
+/// effect at once, then delivers results in sequence order, which keeps the
+/// journal deterministic. Returns the journal: `(seq, payload)` in delivery
+/// order.
+fn settle<Model, Msg>(
+  rt: mut Ref<mut Runtime<Model, Msg>>,
+  config: Config,
+  host: string,
+) -> Slice<(int, string)> {
+  let mut journal = Slice.new<(int, string)>()
+  let deadline = kernel.Now() + (config.ssr_timeout_ms as int64)
+  let mut rounds = 0
+  loop {
+    let runnable = rt.take_issued().filter(|entry| cmd.runs_on_server(entry.1))
+    let remaining = deadline - kernel.Now()
+    if runnable.is_empty() || rounds >= MAX_ROUNDS || remaining <= 0 { break }
+    rounds += 1
+
+    let mut results = Map.new<int, string>()
+    let mut remote_seqs = Slice.new<int>()
+    let mut remote = Slice.new<kernel.FetchRequest>()
+    for (seq, effect) in runnable {
+      if effect.kind == "now" {
+        results[seq] = strconv.FormatInt(kernel.Now(), 10)
+      } else if effect.kind == "random" {
+        results[seq] = strconv.FormatInt(kernel.Random(), 10)
+      } else if let [method, url, body, ..headers] = effect.args {
+        match call_api(config, method, url, body, host) {
+          Some(payload) => results[seq] = payload,
+          None => {
+            remote_seqs = remote_seqs.append(seq)
+            remote = remote.append(
+              kernel.FetchRequest {
+                Method: method,
+                Url: url,
+                Body: body,
+                Headers: headers.clone(),
+              },
+            )
+          },
+        }
+      }
+    }
+    if !remote.is_empty() {
+      let fetched = kernel.FetchAll("http://" + host, remote, remaining as int)
+      for (i, seq) in remote_seqs.enumerate() {
+        if let Some(res) = fetched.get(i) {
+          if res.Done { results[seq] = cmd.encode_http(res.Status, res.Body) }
+        }
+      }
+    }
+    for (seq, _) in runnable {
+      if let Some(payload) = results.get(seq) {
+        journal = journal.append((seq, payload))
+        rt.resolve(seq, payload)
+      }
+    }
+  }
+  journal
+}
+
+/// Serves a same-origin request from the app's own API routes, in-process.
+fn call_api(
+  config: Config,
+  method: string,
+  url: string,
+  body: string,
+  host: string,
+) -> Option<string> {
+  if !url.starts_with("/") || url.starts_with("//") { return None }
+  let target = parse_url(url)
+  let req = Request {
+    Method: method,
+    Path: target.path,
+    Query: target.query,
+    Body: body,
+    Host: host,
+  }
+  let res = api_route(config, req)?
+  let status = if res.Status == 0 { 200 } else { res.Status }
+  Some(cmd.encode_http(status, res.Body))
+}

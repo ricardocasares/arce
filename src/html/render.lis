@@ -1,0 +1,93 @@
+/// Renders a node to an HTML string. Used for server-side rendering and for
+/// the snippets the client inserts when the shape of the DOM changes.
+pub fn render<Msg>(node: Html<Msg>) -> string {
+  let mut out = Slice.new<string>()
+  write_node(node, &out)
+  out.join("")
+}
+
+/// Renders a list of sibling nodes.
+pub fn render_all<Msg>(nodes: Slice<Html<Msg>>) -> string {
+  let mut out = Slice.new<string>()
+  for node in nodes {
+    write_node(node, &out)
+  }
+  out.join("")
+}
+
+fn write_node<Msg>(html: Html<Msg>, out: mut Ref<mut Slice<string>>) {
+  match node_of(html) {
+    VNode.Text(s) => out.* = out.*.append(escape_text(s)),
+    VNode.Element { tag, attrs, children } => {
+      out.* = out.*.append("<", tag)
+      for (name, value) in dom_attrs(attrs) {
+        if value == "" {
+          out.* = out.*.append(" ", name)
+        } else {
+          out.* = out.*.append(" ", name, "=\"", escape_attr(value), "\"")
+        }
+      }
+      out.* = out.*.append(">")
+      if is_void(tag) { return }
+      for child in children {
+        write_node(child, out)
+      }
+      out.* = out.*.append("</", tag, ">")
+    },
+  }
+}
+
+/// Elements that never have children or a closing tag.
+pub fn is_void(tag: string) -> bool {
+  match tag {
+    "area" |
+    "base" |
+    "br" |
+    "col" |
+    "embed" |
+    "hr" |
+    "img" |
+    "input" |
+    "link" |
+    "meta" |
+    "source" |
+    "track" |
+    "wbr" => true,
+    _ => false,
+  }
+}
+
+/// Escapes text content.
+pub fn escape_text(s: string) -> string {
+  escape(s, false)
+}
+
+/// Escapes an attribute value written inside double quotes.
+pub fn escape_attr(s: string) -> string {
+  escape(s, true)
+}
+
+// A byte loop rather than `strings` helpers: under TinyGo,
+// `strings.ContainsAny` alone costs more than this whole file.
+fn escape(s: string, quotes: bool) -> string {
+  let bytes = s.bytes()
+  let mut out = Slice.new<byte>()
+  let mut run = 0
+  for i in 0..bytes.length() {
+    let entity = match bytes[i] {
+      38 => "&amp;",
+      60 => "&lt;",
+      62 => "&gt;",
+      34 => if quotes { "&quot;" } else { "" },
+      _ => "",
+    }
+    if entity != "" {
+      out = out.append(bytes[run..i]...)
+      out = out.append(entity.bytes()...)
+      run = i + 1
+    }
+  }
+  if run == 0 { return s }
+  out = out.append(bytes[run..]...)
+  out as string
+}

@@ -1,0 +1,445 @@
+// Element, attribute and event constructors, named after their HTML
+// counterparts. Names that clash with Lisette keywords take a trailing
+// underscore: `main_`, `select_`, `option_`, `type_`, `for_`.
+
+// ---------------------------------------------------------------------------
+// Nodes
+// ---------------------------------------------------------------------------
+
+/// A text node. Its content is always escaped.
+pub fn text<Msg>(content: string) -> Html<Msg> {
+  from_node(VNode.Text(content))
+}
+
+/// An element with any tag name.
+pub fn node<Msg>(
+  tag: string,
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  from_node(VNode.Element { tag, attrs, children })
+}
+
+/// An element with no children, such as `input` or `img`.
+pub fn leaf<Msg>(tag: string, attrs: Slice<Attr<Msg>>) -> Html<Msg> {
+  from_node(VNode.Element { tag, attrs, children: [] })
+}
+
+pub fn div<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("div", attrs, children)
+}
+
+pub fn span<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("span", attrs, children)
+}
+
+pub fn p<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("p", attrs, children)
+}
+
+pub fn a<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("a", attrs, children)
+}
+
+pub fn h1<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("h1", attrs, children)
+}
+
+pub fn h2<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("h2", attrs, children)
+}
+
+pub fn h3<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("h3", attrs, children)
+}
+
+pub fn h4<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("h4", attrs, children)
+}
+
+pub fn header<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("header", attrs, children)
+}
+
+pub fn footer<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("footer", attrs, children)
+}
+
+pub fn main_<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("main", attrs, children)
+}
+
+pub fn nav<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("nav", attrs, children)
+}
+
+pub fn section<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("section", attrs, children)
+}
+
+pub fn article<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("article", attrs, children)
+}
+
+pub fn aside<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("aside", attrs, children)
+}
+
+pub fn ul<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("ul", attrs, children)
+}
+
+pub fn ol<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("ol", attrs, children)
+}
+
+pub fn li<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("li", attrs, children)
+}
+
+pub fn strong<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("strong", attrs, children)
+}
+
+pub fn em<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("em", attrs, children)
+}
+
+pub fn small<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("small", attrs, children)
+}
+
+pub fn code<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("code", attrs, children)
+}
+
+pub fn pre<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("pre", attrs, children)
+}
+
+pub fn blockquote<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("blockquote", attrs, children)
+}
+
+pub fn button<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("button", attrs, children)
+}
+
+pub fn form<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("form", attrs, children)
+}
+
+pub fn label<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("label", attrs, children)
+}
+
+pub fn textarea<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("textarea", attrs, children)
+}
+
+pub fn select_<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("select", attrs, children)
+}
+
+pub fn option_<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("option", attrs, children)
+}
+
+pub fn table<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("table", attrs, children)
+}
+
+pub fn thead<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("thead", attrs, children)
+}
+
+pub fn tbody<Msg>(
+  attrs: Slice<Attr<Msg>>,
+  children: Slice<Html<Msg>>,
+) -> Html<Msg> {
+  node("tbody", attrs, children)
+}
+
+pub fn tr<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("tr", attrs, children)
+}
+
+pub fn th<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("th", attrs, children)
+}
+
+pub fn td<Msg>(attrs: Slice<Attr<Msg>>, children: Slice<Html<Msg>>) -> Html<Msg> {
+  node("td", attrs, children)
+}
+
+pub fn input<Msg>(attrs: Slice<Attr<Msg>>) -> Html<Msg> {
+  leaf("input", attrs)
+}
+
+pub fn img<Msg>(attrs: Slice<Attr<Msg>>) -> Html<Msg> {
+  leaf("img", attrs)
+}
+
+pub fn br<Msg>() -> Html<Msg> {
+  leaf("br", [])
+}
+
+pub fn hr<Msg>() -> Html<Msg> {
+  leaf("hr", [])
+}
+
+// ---------------------------------------------------------------------------
+// Attributes
+// ---------------------------------------------------------------------------
+
+/// Any attribute.
+pub fn attribute<Msg>(name: string, value: string) -> Attr<Msg> {
+  make_attr(AttrKind.Plain, name, value, ignore)
+}
+
+/// A boolean attribute such as `disabled`: present when `on`, absent if not.
+pub fn boolean<Msg>(name: string, on: bool) -> Attr<Msg> {
+  if on { attribute(name, "") } else { no_attr() }
+}
+
+/// No attribute, for when one is conditional.
+pub fn no_attr<Msg>() -> Attr<Msg> {
+  make_attr(AttrKind.Skip, "", "", ignore)
+}
+
+/// A CSS class. Several `class` attributes on one element are combined.
+pub fn class<Msg>(name: string) -> Attr<Msg> {
+  attribute("class", name)
+}
+
+/// The CSS class `name` when `on` is true, as in Elm's `classList`.
+/// Several `class` attributes on one element are combined.
+pub fn class_if<Msg>(name: string, on: bool) -> Attr<Msg> {
+  if on { class(name) } else { no_attr() }
+}
+
+/// One inline style declaration. Several are combined.
+pub fn style<Msg>(property: string, value: string) -> Attr<Msg> {
+  make_attr(AttrKind.Style, property, value, ignore)
+}
+
+pub fn id<Msg>(value: string) -> Attr<Msg> {
+  attribute("id", value)
+}
+
+pub fn href<Msg>(value: string) -> Attr<Msg> {
+  attribute("href", value)
+}
+
+pub fn src<Msg>(value: string) -> Attr<Msg> {
+  attribute("src", value)
+}
+
+pub fn alt<Msg>(value: string) -> Attr<Msg> {
+  attribute("alt", value)
+}
+
+pub fn title<Msg>(value: string) -> Attr<Msg> {
+  attribute("title", value)
+}
+
+pub fn type_<Msg>(value: string) -> Attr<Msg> {
+  attribute("type", value)
+}
+
+pub fn name<Msg>(value: string) -> Attr<Msg> {
+  attribute("name", value)
+}
+
+pub fn for_<Msg>(value: string) -> Attr<Msg> {
+  attribute("for", value)
+}
+
+pub fn placeholder<Msg>(value: string) -> Attr<Msg> {
+  attribute("placeholder", value)
+}
+
+pub fn target<Msg>(value: string) -> Attr<Msg> {
+  attribute("target", value)
+}
+
+pub fn rel<Msg>(value: string) -> Attr<Msg> {
+  attribute("rel", value)
+}
+
+pub fn role<Msg>(value: string) -> Attr<Msg> {
+  attribute("role", value)
+}
+
+pub fn aria<Msg>(name: string, value: string) -> Attr<Msg> {
+  attribute("aria-" + name, value)
+}
+
+pub fn data<Msg>(name: string, value: string) -> Attr<Msg> {
+  attribute("data-" + name, value)
+}
+
+/// The value of an input. arce.js also sets the DOM property, so the field
+/// stays in sync with the model as the user types.
+pub fn value<Msg>(v: string) -> Attr<Msg> {
+  attribute("value", v)
+}
+
+pub fn checked<Msg>(on: bool) -> Attr<Msg> {
+  boolean("checked", on)
+}
+
+pub fn selected<Msg>(on: bool) -> Attr<Msg> {
+  boolean("selected", on)
+}
+
+pub fn disabled<Msg>(on: bool) -> Attr<Msg> {
+  boolean("disabled", on)
+}
+
+pub fn hidden<Msg>(on: bool) -> Attr<Msg> {
+  boolean("hidden", on)
+}
+
+pub fn autofocus<Msg>(on: bool) -> Attr<Msg> {
+  boolean("autofocus", on)
+}
+
+pub fn required<Msg>(on: bool) -> Attr<Msg> {
+  boolean("required", on)
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+/// Listens for `event`, turning each occurrence into a message.
+pub fn on<Msg>(event: string, tagger: fn(Event) -> Msg) -> Attr<Msg> {
+  make_attr(AttrKind.Listener, event, "", |e: Event| Some(tagger(e)))
+}
+
+/// Listens for `event`, but only sends a message when `accept` says so.
+/// This takes the place of an Elm decoder that fails.
+pub fn on_if<Msg>(event: string, accept: fn(Event) -> bool, tagger: fn(Event) -> Msg) -> Attr<Msg> {
+  make_attr(AttrKind.Listener, event, "", |e: Event| if accept(e) { Some(tagger(e)) } else { None })
+}
+
+/// Listens for `event`, and also prevents the browser's default action or
+/// stops the event from reaching outer elements.
+pub fn on_with<Msg>(event: string, prevent_default: bool, stop_propagation: bool, tagger: fn(Event) -> Msg) -> Attr<Msg> {
+  let p = if prevent_default { "p" } else { "" }
+  let s = if stop_propagation { "s" } else { "" }
+  make_attr(AttrKind.Listener, event, p + s, |e: Event| Some(tagger(e)))
+}
+
+pub fn on_click<Msg>(msg: Msg) -> Attr<Msg> {
+  on("click", |_e: Event| msg)
+}
+
+pub fn on_double_click<Msg>(msg: Msg) -> Attr<Msg> {
+  on("dblclick", |_e: Event| msg)
+}
+
+pub fn on_focus<Msg>(msg: Msg) -> Attr<Msg> {
+  on("focus", |_e: Event| msg)
+}
+
+pub fn on_blur<Msg>(msg: Msg) -> Attr<Msg> {
+  on("blur", |_e: Event| msg)
+}
+
+/// Fires on every keystroke with the field's current value.
+pub fn on_input<Msg>(tagger: fn(string) -> Msg) -> Attr<Msg> {
+  on("input", |e: Event| tagger(e.value))
+}
+
+/// Fires when a select or field commits a new value.
+pub fn on_change<Msg>(tagger: fn(string) -> Msg) -> Attr<Msg> {
+  on("change", |e: Event| tagger(e.value))
+}
+
+/// Fires when a checkbox is toggled, with its new state.
+pub fn on_check<Msg>(tagger: fn(bool) -> Msg) -> Attr<Msg> {
+  on("change", |e: Event| tagger(e.checked))
+}
+
+/// Fires when a form is submitted, and stops the browser from reloading.
+pub fn on_submit<Msg>(msg: Msg) -> Attr<Msg> {
+  on_with("submit", true, false, |_e: Event| msg)
+}
+
+/// Fires on every key press, with `event.key`.
+pub fn on_key_down<Msg>(tagger: fn(string) -> Msg) -> Attr<Msg> {
+  on("keydown", |e: Event| tagger(e.key))
+}
+
+/// Fires when `key` is pressed, e.g. `"Enter"` or `"Escape"`.
+pub fn on_key<Msg>(key: string, msg: Msg) -> Attr<Msg> {
+  on_if("keydown", |e: Event| e.key == key, |_e: Event| msg)
+}

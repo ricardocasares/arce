@@ -1,0 +1,181 @@
+//! Arce: The Elm Architecture for Lisette, rendered on the server and
+//! resumed in the browser.
+//!
+//! An app is four pure functions over an immutable model:
+//!
+//!     init          : Url -> Step<Model, Msg>
+//!     update        : Msg, Model -> Step<Model, Msg>
+//!     view          : Model -> Document<Msg>
+//!     subscriptions : Model -> Sub<Msg>
+//!
+//! where a `Step` is the next model plus the commands to run, built with
+//! `arce.Next(model, cmd)`. The same program is compiled twice: as a native
+//! binary it serves HTML rendered from `view`, and as a WebAssembly module
+//! it resumes that page in the browser and keeps it in sync with the model.
+//!
+//! Apps use this package as a Go module, so its names appear in PascalCase
+//! (`arce.Run`, `arce.Next`). The API avoids tuples, `Result` and callbacks
+//! returning `Option`, which do not cross a Go module boundary in Lisette.
+
+import "go:github.com/ricardocasares/arce/kernel"
+
+import "cmd"
+import "html"
+import "json"
+import "sub"
+
+/// What `view` returns: the page title and the contents of the app root.
+pub struct Document<Msg> {
+  pub title: string,
+  pub body: Slice<html.Html<Msg>>,
+}
+
+/// The result of `init` and `update`: the next model, and the commands to
+/// run. Elm writes this as a tuple, `( model, cmd )`.
+pub struct Step<Model, Msg> {
+  model: Model,
+  cmd: cmd.Cmd<Msg>,
+}
+
+/// The next model, and the commands to run.
+pub fn next<Model, Msg>(model: Model, command: cmd.Cmd<Msg>) -> Step<Model, Msg> {
+  Step { model, cmd: command }
+}
+
+struct App<Model, Msg> {
+  init: fn(Url) -> Step<Model, Msg>,
+  update: fn(Msg, Model) -> Step<Model, Msg>,
+  view: fn(Model) -> Document<Msg>,
+  subscriptions: fn(Model) -> sub.Sub<Msg>,
+  on_url_change: fn(Url) -> Msg,
+}
+
+/// Runs an application, as in Elm's `Browser.application`: as an HTTP
+/// server natively, and as the client in the browser.
+///
+/// - `init` builds the first model from the requested URL.
+/// - `update` computes the next model. It must be pure: describe effects with `cmd`.
+/// - `view` renders the model. It must be pure.
+/// - `subscriptions` lists what the app listens to, given the model.
+/// - `on_url_change` turns a URL change (link, back button, `cmd.PushUrl`) into a message.
+/// - `server` builds the server settings. It is a function so that it, and
+///   whatever it sets up, such as API routes and their data, only runs on
+///   the server and stays out of the browser bundle.
+pub fn run<Model, Msg>(
+  init: fn(Url) -> Step<Model, Msg>,
+  update: fn(Msg, Model) -> Step<Model, Msg>,
+  view: fn(Model) -> Document<Msg>,
+  subscriptions: fn(Model) -> sub.Sub<Msg>,
+  on_url_change: fn(Url) -> Msg,
+  server: fn() -> Config,
+) {
+  let app = App { init, update, view, subscriptions, on_url_change }
+  if kernel.IsBrowser() { start_client(app) } else { serve(app, server()) }
+}
+
+// ---------------------------------------------------------------------------
+// Server settings
+// ---------------------------------------------------------------------------
+
+/// An HTTP request to the server.
+pub type Request = kernel.Request
+
+/// An HTTP response from the server.
+pub type Response = kernel.Response
+
+/// Server settings, built from `DefaultConfig()` with the `With…` functions:
+///
+///     arce.DefaultConfig()
+///       |> arce.WithHead("<link rel=\"stylesheet\" href=\"/style.css\">")
+///       |> arce.WithApi("/api/", handle_api)
+pub struct Config {
+  addr: string,
+  public: string,
+  head: string,
+  lang: string,
+  api_prefix: string,
+  api: fn(Request) -> Response,
+  ssr_timeout_ms: int,
+}
+
+/// Listens on `:$PORT` (default 8080), serves static files from `public/`,
+/// and has no API routes.
+pub fn default_config() -> Config {
+  Config {
+    addr: ":" + kernel.Env("PORT", "8080"),
+    public: kernel.Env("ARCE_PUBLIC", "public"),
+    head: "",
+    lang: "en",
+    api_prefix: "",
+    api: |_req: Request| text_response(404, "not found"),
+    ssr_timeout_ms: 2000,
+  }
+}
+
+/// The address to listen on, such as `:3000`.
+pub fn with_addr(config: Config, addr: string) -> Config {
+  Config { addr, ..config }
+}
+
+/// The directory of static files, relative to the project.
+pub fn with_public(config: Config, public: string) -> Config {
+  Config { public, ..config }
+}
+
+/// Extra markup for `<head>`, such as stylesheets and scripts.
+pub fn with_head(config: Config, head: string) -> Config {
+  Config { head, ..config }
+}
+
+/// The page's `lang` attribute.
+pub fn with_lang(config: Config, lang: string) -> Config {
+  Config { lang, ..config }
+}
+
+/// Sends requests whose path starts with `prefix` to `handler`. Commands
+/// that call these routes during server-side rendering run in-process.
+pub fn with_api(config: Config, prefix: string, handler: fn(Request) -> Response) -> Config {
+  Config { api_prefix: prefix, api: handler, ..config }
+}
+
+/// How long server-side effects may take before the page is sent anyway.
+/// Unfinished effects run again in the browser.
+pub fn with_ssr_timeout(config: Config, ms: int) -> Config {
+  Config { ssr_timeout_ms: ms, ..config }
+}
+
+fn api_route(config: Config, req: Request) -> Option<Response> {
+  if config.api_prefix == "" || !req.Path.starts_with(config.api_prefix) {
+    return None
+  }
+  Some(config.api(req))
+}
+
+// ---------------------------------------------------------------------------
+// Responses, for API routes
+// ---------------------------------------------------------------------------
+
+/// A JSON response.
+pub fn json_response(status: int, body: json.Value) -> Response {
+  Response {
+    Status: status,
+    ContentType: "application/json",
+    Body: json.encode(body),
+    Location: "",
+  }
+}
+
+/// A plain-text response.
+pub fn text_response(status: int, body: string) -> Response {
+  Response {
+    Status: status,
+    ContentType: "text/plain; charset=utf-8",
+    Body: body,
+    Location: "",
+  }
+}
+
+/// A redirect.
+pub fn redirect(location: string) -> Response {
+  Response { Status: 303, ContentType: "", Body: "", Location: location }
+}

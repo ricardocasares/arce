@@ -1,0 +1,105 @@
+// The core loop shared by the server and the browser.
+//
+// The runtime owns the model and threads messages through `update`. Every
+// effect a command issues gets a sequence number. Numbering is deterministic,
+// so the server and the browser assign the same number to the same effect.
+// That lets the browser replay results recorded by the server.
+//
+// Small slices stand in for maps throughout the client path: they hold a
+// handful of entries, and leaving maps out drops TinyGo's hashmap runtime
+// from the browser bundle.
+
+import "cmd"
+
+struct Runtime<Model, Msg> {
+  app: App<Model, Msg>,
+  model: Model,
+  next_seq: int,
+  waiting: mut Slice<(int, fn(string) -> Option<Msg>)>,
+  issued: mut Slice<(int, cmd.Effect)>,
+}
+
+/// Effects waiting for a result, with their sequence numbers.
+/// Effects issued since the last `take_issued`, in order.
+fn start_runtime<Model, Msg>(
+  app: App<Model, Msg>,
+  url: Url,
+) -> mut Runtime<Model, Msg> {
+  let first = app.init(url)
+  let model = first.model
+  let command = first.cmd
+  let mut rt = Runtime {
+    app,
+    model,
+    next_seq: 0,
+    waiting: Slice.new<(int, fn(string) -> Option<Msg>)>(),
+    issued: Slice.new<(int, cmd.Effect)>(),
+  }
+  for msg in rt.collect(command) {
+    rt.dispatch(msg)
+  }
+  rt
+}
+
+impl<Model, Msg> Runtime<Model, Msg> {
+  /// Runs `msg` through `update`, then any messages its commands dispatch,
+  /// breadth first.
+  fn dispatch(self: mut Ref<Self>, msg: Msg) {
+    let mut pending = [msg]
+    let mut i = 0
+    while i < pending.length() {
+      let step = self.app.update(pending[i], self.model)
+      self.model = step.model
+      pending = pending.append(self.collect(step.cmd)...)
+      i += 1
+    }
+  }
+
+  /// Numbers and registers the effects in `command`, and returns the
+  /// messages it dispatches.
+  fn collect(self: mut Ref<Self>, command: cmd.Cmd<Msg>) -> Slice<Msg> {
+    match command {
+      cmd.Cmd.None => [],
+      // A dispatched message is not an effect: it goes straight back to update.
+      cmd.Cmd.Perform(effect, decode) if effect.kind == "msg" => {
+        decode("").map_or([], |msg| [msg])
+      },
+      cmd.Cmd.Perform(effect, decode) => {
+        let seq = self.next_seq
+        self.next_seq += 1
+        self.waiting = self.waiting.append((seq, decode))
+        self.issued = self.issued.append((seq, effect))
+        []
+      },
+      cmd.Cmd.Batch(cmds) => {
+        let mut out = Slice.new<Msg>()
+        for c in cmds {
+          out = out.append(self.collect(c)...)
+        }
+        out
+      },
+    }
+  }
+
+  /// Delivers the result of effect `seq`. Unknown or settled effects are
+  /// ignored, so a late duplicate cannot run `update` twice.
+  fn resolve(self: mut Ref<Self>, seq: int, payload: string) {
+    let Some(entry) = self.waiting.find(|entry| entry.0 == seq) else {
+      return
+    }
+    self.forget(seq)
+    if let Some(msg) = entry.1(payload) { self.dispatch(msg) }
+  }
+
+  /// Drops the decoder of effect `seq`.
+  fn forget(self: mut Ref<Self>, seq: int) {
+    self.waiting = self.waiting.filter(|entry| entry.0 != seq)
+  }
+
+  /// Returns the effects issued since the last call, and clears the list.
+  fn take_issued(self: mut Ref<Self>) -> Slice<(int, cmd.Effect)> {
+    let out = self.issued
+    self.issued = Slice.new<(int, cmd.Effect)>()
+    out
+  }
+}

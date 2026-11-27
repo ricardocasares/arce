@@ -1,0 +1,56 @@
+//! A counter, plus a die roll to show randomness as an effect.
+
+import "go:strconv"
+
+import "arce/cmd"
+import "arce/html"
+
+pub struct Model { count: int, rolled: Option<int> }
+
+pub enum Msg {
+  Increment,
+  Decrement,
+  Roll,
+  Rolled(int),
+}
+
+pub fn init() -> Model {
+  Model { count: 0, rolled: None }
+}
+
+pub fn update(msg: Msg, model: Model) -> (Model, cmd.Cmd<Msg>) {
+  match msg {
+    Msg.Increment => (Model { count: model.count + 1, ..model }, cmd.none()),
+    Msg.Decrement => (Model { count: model.count - 1, ..model }, cmd.none()),
+    // update stays pure: randomness is an effect the runtime performs.
+    Msg.Roll => (model, cmd.random_int(1, 6, Msg.Rolled)),
+    Msg.Rolled(n) => (Model { rolled: Some(n), ..model }, cmd.none()),
+  }
+}
+
+pub fn view(model: Model) -> html.Html<Msg> {
+  let roll = model.rolled.map_or(
+    "Roll the die to get a random number from the runtime.",
+    |n| "You rolled a " + strconv.Itoa(n) + ".",
+  )
+  html.section([html.class("card")], [
+    html.h2([], [html.text("Counter")]),
+    html.div([html.class("row")], [
+      html.button(
+        [html.on_click(Msg.Decrement), html.aria("label", "decrement")],
+        [html.text("−")],
+      ),
+      html.strong([html.class("count")], [html.text(strconv.Itoa(model.count))]),
+      html.button(
+        [html.on_click(Msg.Increment), html.aria("label", "increment")],
+        [html.text("+")],
+      ),
+    ]),
+    html.div([html.class("row")], [
+      html.button([html.on_click(Msg.Roll), html.class("secondary")], [
+        html.text("Roll a die"),
+      ]),
+      html.span([html.class("muted")], [html.text(roll)]),
+    ]),
+  ])
+}

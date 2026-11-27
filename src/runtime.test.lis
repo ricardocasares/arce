@@ -1,0 +1,78 @@
+import "go:strconv"
+
+import "cmd"
+import "html"
+import "json"
+import "sub"
+
+enum CounterMsg {
+  Inc,
+  Got(int64),
+  Changed(Url),
+}
+
+fn counter() -> App<int, CounterMsg> {
+  App {
+    init: |_url: Url| next(0, cmd.now(CounterMsg.Got)),
+    update: |msg: CounterMsg, n: int| {
+      match msg {
+        CounterMsg.Inc => next(n + 1, cmd.none()),
+        CounterMsg.Got(t) => next(t as int, cmd.dispatch(CounterMsg.Inc)),
+        CounterMsg.Changed(_) => next(n, cmd.none()),
+      }
+    },
+    view: |n: int| Document {
+      title: "t",
+      body: [
+        html.button([html.on_click(CounterMsg.Inc)], [html.text("+")]),
+        html.span([html.class("n")], [html.text(strconv.Itoa(n))]),
+      ],
+    },
+    subscriptions: |_n: int| sub.none(),
+    on_url_change: CounterMsg.Changed,
+  }
+}
+
+#[test]
+fn effects_are_numbered_and_resolved() {
+  let mut rt = start_runtime(counter(), parse_url("/"))
+  let issued = rt.take_issued()
+  assert issued.length() == 1
+  assert issued[0].0 == 0
+  assert issued[0].1.kind == "now"
+  // The result arrives, update dispatches Inc, and Inc runs right after.
+  rt.resolve(0, "41")
+  assert rt.model == 42
+  // A duplicate result is ignored.
+  rt.resolve(0, "100")
+  assert rt.model == 42
+}
+
+#[test]
+fn replaying_a_journal_reaches_the_same_model() {
+  let mut server = start_runtime(counter(), parse_url("/"))
+  server.resolve(0, "9")
+  let mut client = start_runtime(counter(), parse_url("/"))
+  client.resolve(0, "9")
+  assert client.model == server.model
+}
+
+#[test]
+fn views_are_encoded_with_listener_ids() {
+  let mut parts = Slice.new<string>()
+  let mut listeners = Slice.new<fn(html.Event) -> Option<CounterMsg>>()
+  let app = counter()
+  write_nodes(app.view(7).body, &parts, &listeners)
+  let expected = "[[\"button\",[\"data-on-click\",\"\"],[\"+\"],[\"click\",0]],[\"span\",[\"class\",\"n\"],[\"7\"],[]]]"
+  assert parts.join("") == expected
+  assert listeners.length() == 1
+  // The encoding is valid JSON.
+  assert json.parse(parts.join("")).is_ok()
+}
+
+#[test]
+fn ssr_renders_html() {
+  let app = counter()
+  let body = html.render_all(html.normalize(app.view(3).body))
+  assert body == "<button data-on-click>+</button><span class=\"n\">3</span>"
+}

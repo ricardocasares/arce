@@ -1,0 +1,104 @@
+//! Arce subscriptions: listening to the outside world, as in Elm's `Sub msg`.
+//!
+//! `subscriptions` is a function of the model. After every update the
+//! runtime compares the new set with the previous one, starts what is new
+//! and stops what is gone. Subscriptions only run in the browser.
+
+import "go:strconv"
+
+import "html"
+import "json"
+
+/// Something that produces events over time.
+pub enum Source {
+  /// A timer firing every given number of milliseconds.
+  Every(int),
+  /// A DOM event on `window`, e.g. `"keydown"` or `"resize"`.
+  Window(string),
+  /// Messages JavaScript sends with `Arce.ports.send(name, data)`.
+  Port(string),
+}
+
+/// A subscription: sources, plus how to turn their payloads into messages.
+pub enum Sub<Msg> {
+  None,
+  Batch(Slice<Sub<Msg>>),
+  Listen(Source, fn(string) -> Option<Msg>),
+}
+
+/// The identity of a source. The runtime keeps one listener per key, however
+/// many subscriptions share it.
+pub fn key(source: Source) -> string {
+  match source {
+    Source.Every(ms) => "every:" + strconv.Itoa(ms),
+    Source.Window(event) => "window:" + event,
+    Source.Port(name) => "port:" + name,
+  }
+}
+
+/// No subscriptions.
+pub fn none<Msg>() -> Sub<Msg> {
+  Sub.None
+}
+
+/// Several subscriptions at once.
+pub fn batch<Msg>(subs: Slice<Sub<Msg>>) -> Sub<Msg> {
+  Sub.Batch(subs)
+}
+
+/// Transforms the messages a subscription produces, as in Elm's `Sub.map`.
+pub fn map<A, B>(sub: Sub<A>, f: fn(A) -> B) -> Sub<B> {
+  match sub {
+    Sub.None => Sub.None,
+    Sub.Batch(subs) => Sub.Batch(subs.map(|s| map(s, f))),
+    Sub.Listen(source, decode) => Sub.Listen(source, |payload: string| decode(
+        payload,
+      ).map(
+      f,
+    )),
+  }
+}
+
+/// Fires every `ms` milliseconds with the current time in Unix milliseconds.
+pub fn every<Msg>(ms: int, tagger: fn(int64) -> Msg) -> Sub<Msg> {
+  Sub.Listen(Source.Every(ms), |payload: string| json
+    .parse_int(payload)
+    .map(tagger))
+}
+
+/// Listens for a DOM event on `window`.
+pub fn on_window<Msg>(event: string, tagger: fn(html.Event) -> Msg) -> Sub<Msg> {
+  Sub.Listen(Source.Window(event), |payload: string| Some(tagger(html.decode_event(payload))))
+}
+
+/// Listens for key presses anywhere on the page, with `event.key`.
+pub fn on_key_down<Msg>(tagger: fn(string) -> Msg) -> Sub<Msg> {
+  on_window("keydown", |e: html.Event| tagger(e.key))
+}
+
+/// Fires when `key` is pressed anywhere on the page, e.g. `" "` or `"Escape"`.
+pub fn on_key<Msg>(key: string, msg: Msg) -> Sub<Msg> {
+  Sub.Listen(Source.Window("keydown"), |payload: string| {
+    if html.decode_event(payload).key == key { Some(msg) } else { None }
+  })
+}
+
+/// Receives data JavaScript sends with `Arce.ports.send(name, data)`.
+pub fn port<Msg>(name: string, tagger: fn(string) -> Msg) -> Sub<Msg> {
+  Sub.Listen(Source.Port(name), |payload: string| Some(tagger(payload)))
+}
+
+/// Flattens a subscription tree into its leaves, in order.
+pub fn flatten<Msg>(sub: Sub<Msg>) -> Slice<(Source, fn(string) -> Option<Msg>)> {
+  match sub {
+    Sub.None => [],
+    Sub.Listen(source, decode) => [(source, decode)],
+    Sub.Batch(subs) => {
+      let mut out = Slice.new<(Source, fn(string) -> Option<Msg>)>()
+      for s in subs {
+        out = out.append(flatten(s)...)
+      }
+      out
+    },
+  }
+}
