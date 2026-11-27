@@ -1,9 +1,8 @@
 //! A counter, plus a die roll to show randomness as an effect.
 
+import "go:github.com/ricardocasares/arce/cmd"
+import "go:github.com/ricardocasares/arce/html"
 import "go:strconv"
-
-import "arce/cmd"
-import "arce/html"
 
 pub struct Model { count: int, rolled: Option<int> }
 
@@ -20,11 +19,11 @@ pub fn init() -> Model {
 
 pub fn update(msg: Msg, model: Model) -> (Model, cmd.Cmd<Msg>) {
   match msg {
-    Msg.Increment => (Model { count: model.count + 1, ..model }, cmd.none()),
-    Msg.Decrement => (Model { count: model.count - 1, ..model }, cmd.none()),
+    Msg.Increment => (Model { count: model.count + 1, ..model }, cmd.None()),
+    Msg.Decrement => (Model { count: model.count - 1, ..model }, cmd.None()),
     // update stays pure: randomness is an effect the runtime performs.
-    Msg.Roll => (model, cmd.random_int(1, 6, Msg.Rolled)),
-    Msg.Rolled(n) => (Model { rolled: Some(n), ..model }, cmd.none()),
+    Msg.Roll => (model, cmd.RandomInt(1, 6, Msg.Rolled)),
+    Msg.Rolled(n) => (Model { rolled: Some(n), ..model }, cmd.None()),
   }
 }
 
@@ -33,24 +32,24 @@ pub fn view(model: Model) -> html.Html<Msg> {
     "Roll the die to get a random number from the runtime.",
     |n| "You rolled a " + strconv.Itoa(n) + ".",
   )
-  html.section([html.class("card")], [
-    html.h2([], [html.text("Counter")]),
-    html.div([html.class("row")], [
-      html.button(
-        [html.on_click(Msg.Decrement), html.aria("label", "decrement")],
-        [html.text("−")],
+  html.Section([html.Class("card")], [
+    html.H2([], [html.Text("Counter")]),
+    html.Div([html.Class("row")], [
+      html.Button(
+        [html.OnClick(Msg.Decrement), html.Aria("label", "decrement")],
+        [html.Text("−")],
       ),
-      html.strong([html.class("count")], [html.text(strconv.Itoa(model.count))]),
-      html.button(
-        [html.on_click(Msg.Increment), html.aria("label", "increment")],
-        [html.text("+")],
+      html.Strong([html.Class("count")], [html.Text(strconv.Itoa(model.count))]),
+      html.Button(
+        [html.OnClick(Msg.Increment), html.Aria("label", "increment")],
+        [html.Text("+")],
       ),
     ]),
-    html.div([html.class("row")], [
-      html.button([html.on_click(Msg.Roll), html.class("secondary")], [
-        html.text("Roll a die"),
+    html.Div([html.Class("row")], [
+      html.Button([html.OnClick(Msg.Roll), html.Class("secondary")], [
+        html.Text("Roll a die"),
       ]),
-      html.span([html.class("muted")], [html.text(roll)]),
+      html.Span([html.Class("muted")], [html.Text(roll)]),
     ]),
   ])
 }

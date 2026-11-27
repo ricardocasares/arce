@@ -1,0 +1,8 @@
+[project]
+name = "demo"
+version = "0.1.0"
+
+[dependencies.go]
+"github.com/ricardocasares/arce" = "v0.1.0"
+"github.com/ivov/lisette/prelude" = { version = "v0.13.1", via = ["github.com/ricardocasares/arce"] }
+"github.com/ricardocasares/arce/kernel" = { version = "v0.1.0", via = ["github.com/ricardocasares/arce"] }

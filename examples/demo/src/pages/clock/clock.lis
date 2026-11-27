@@ -3,11 +3,10 @@
 //! `init` reads the time as an effect. The server records the reading, so
 //! the page arrives showing the time, and the browser carries on from it.
 
+import "go:github.com/ricardocasares/arce/cmd"
+import "go:github.com/ricardocasares/arce/html"
+import "go:github.com/ricardocasares/arce/sub"
 import "go:strconv"
-
-import "arce/cmd"
-import "arce/html"
-import "arce/sub"
 
 pub struct Model { now: int64, running: bool }
 
@@ -17,25 +16,21 @@ pub enum Msg {
 }
 
 pub fn init() -> (Model, cmd.Cmd<Msg>) {
-  (Model { now: 0, running: true }, cmd.now(Msg.Tick))
+  (Model { now: 0, running: true }, cmd.Now(Msg.Tick))
 }
 
 pub fn update(msg: Msg, model: Model) -> (Model, cmd.Cmd<Msg>) {
   match msg {
-    Msg.Tick(now) => (Model { now, ..model }, cmd.none()),
-    Msg.Toggle => (Model { running: !model.running, ..model }, cmd.none()),
+    Msg.Tick(now) => (Model { now, ..model }, cmd.None()),
+    Msg.Toggle => (Model { running: !model.running, ..model }, cmd.None()),
   }
 }
 
 /// While running, tick every second. Space toggles, from anywhere on the page.
 pub fn subscriptions(model: Model) -> sub.Sub<Msg> {
-  let space = sub.on_key_down(|key: string| if key == " " {
-    Some(Msg.Toggle)
-  } else {
-    None
-  })
+  let space = sub.OnKey(" ", Msg.Toggle)
   if model.running {
-    sub.batch([sub.every(1000, Msg.Tick), space])
+    sub.Batch([sub.Every(1000, Msg.Tick), space])
   } else {
     space
   }
@@ -43,12 +38,12 @@ pub fn subscriptions(model: Model) -> sub.Sub<Msg> {
 
 pub fn view(model: Model) -> html.Html<Msg> {
   let label = if model.running { "Pause" } else { "Resume" }
-  html.section([html.class("card")], [
-    html.h2([], [html.text("Clock")]),
-    html.p([html.class("clock")], [html.text(format_utc(model.now))]),
-    html.div([html.class("row")], [
-      html.button([html.on_click(Msg.Toggle)], [html.text(label)]),
-      html.span([html.class("muted")], [html.text("or press space")]),
+  html.Section([html.Class("card")], [
+    html.H2([], [html.Text("Clock")]),
+    html.P([html.Class("clock")], [html.Text(format_utc(model.now))]),
+    html.Div([html.Class("row")], [
+      html.Button([html.OnClick(Msg.Toggle)], [html.Text(label)]),
+      html.Span([html.Class("muted")], [html.Text("or press space")]),
     ]),
   ])
 }

@@ -1,12 +1,13 @@
 //! The Arce demo: one program, rendered on the server and resumed in the
 //! browser. Each page is an Elm-style component (Model, Msg, update, view)
-//! composed here with `cmd.map`, `html.map` and `sub.map`.
+//! composed here with `cmd.Map`, `html.Map` and `sub.Map`.
+
+import "go:github.com/ricardocasares/arce"
+import "go:github.com/ricardocasares/arce/cmd"
+import "go:github.com/ricardocasares/arce/html"
+import "go:github.com/ricardocasares/arce/sub"
 
 import "api"
-import "arce"
-import "arce/cmd"
-import "arce/html"
-import "arce/sub"
 import "pages/clock"
 import "pages/counter"
 import "pages/todos"
@@ -19,9 +20,13 @@ enum Page {
   NotFound,
 }
 
-struct Model { page: Page, url: arce.Url, visible: bool }
+struct Model {
+  page: Page,
+  url: arce.Url,
+  // Whether the browser tab is visible, reported by JavaScript through a port.
+  visible: bool,
+}
 
-/// Whether the browser tab is visible, reported by JavaScript through a port.
 enum Msg {
   UrlChanged(arce.Url),
   CounterMsg(counter.Msg),
@@ -31,80 +36,80 @@ enum Msg {
   VisibilityChanged(string),
 }
 
-fn init(url: arce.Url) -> (Model, cmd.Cmd<Msg>) {
+fn init(url: arce.Url) -> arce.Step<Model, Msg> {
   let (page, command) = route(url)
-  (Model { page, url, visible: true }, command)
+  arce.Next(Model { page, url, visible: true }, command)
 }
 
 fn route(url: arce.Url) -> (Page, cmd.Cmd<Msg>) {
-  match url.segments() {
-    [] => (Page.Home, cmd.none()),
-    ["counter"] => (Page.Counter(counter.init()), cmd.none()),
+  match url.Segments() {
+    [] => (Page.Home, cmd.None()),
+    ["counter"] => (Page.Counter(counter.init()), cmd.None()),
     ["todos"] => {
       let (m, c) = todos.init(url)
-      (Page.Todos(m), cmd.map(c, Msg.TodosMsg))
+      (Page.Todos(m), cmd.Map(c, Msg.TodosMsg))
     },
     ["clock"] => {
       let (m, c) = clock.init()
-      (Page.Clock(m), cmd.map(c, Msg.ClockMsg))
+      (Page.Clock(m), cmd.Map(c, Msg.ClockMsg))
     },
-    _ => (Page.NotFound, cmd.none()),
+    _ => (Page.NotFound, cmd.None()),
   }
 }
 
-fn update(msg: Msg, model: Model) -> (Model, cmd.Cmd<Msg>) {
+fn update(msg: Msg, model: Model) -> arce.Step<Model, Msg> {
   match (msg, model.page) {
     // Changing only the query of the todos page keeps its data.
-    (Msg.UrlChanged(url), Page.Todos(t)) if url.path == model.url.path => {
-      (
+    (Msg.UrlChanged(url), Page.Todos(t)) if url.Path == model.url.Path => {
+      arce.Next(
         Model { page: Page.Todos(todos.with_url(t, url)), url, ..model },
-        cmd.none(),
+        cmd.None(),
       )
     },
     (Msg.UrlChanged(url), _) => {
       let (page, command) = route(url)
-      (Model { page, url, ..model }, command)
+      arce.Next(Model { page, url, ..model }, command)
     },
     (Msg.CounterMsg(m), Page.Counter(c)) => {
       let (next, command) = counter.update(m, c)
-      (
+      arce.Next(
         Model { page: Page.Counter(next), ..model },
-        cmd.map(command, Msg.CounterMsg),
+        cmd.Map(command, Msg.CounterMsg),
       )
     },
     (Msg.TodosMsg(m), Page.Todos(t)) => {
       let (next, command) = todos.update(m, t)
-      (
+      arce.Next(
         Model { page: Page.Todos(next), ..model },
-        cmd.map(command, Msg.TodosMsg),
+        cmd.Map(command, Msg.TodosMsg),
       )
     },
     (Msg.ClockMsg(m), Page.Clock(c)) => {
       let (next, command) = clock.update(m, c)
-      (
+      arce.Next(
         Model { page: Page.Clock(next), ..model },
-        cmd.map(command, Msg.ClockMsg),
+        cmd.Map(command, Msg.ClockMsg),
       )
     },
-    (Msg.Greet, _) => (
+    (Msg.Greet, _) => arce.Next(
       model,
-      cmd.port("toast", "Hello from Lisette, through a port!"),
+      cmd.Port("toast", "Hello from Lisette, through a port!"),
     ),
-    (Msg.VisibilityChanged(state), _) => (
+    (Msg.VisibilityChanged(state), _) => arce.Next(
       Model { visible: state == "visible", ..model },
-      cmd.none(),
+      cmd.None(),
     ),
     // A message for a page that is no longer shown, e.g. a late response.
-    _ => (model, cmd.none()),
+    _ => arce.Next(model, cmd.None()),
   }
 }
 
 fn subscriptions(model: Model) -> sub.Sub<Msg> {
-  let visibility = sub.port("visibility", Msg.VisibilityChanged)
+  let visibility = sub.Port("visibility", Msg.VisibilityChanged)
   match model.page {
-    Page.Clock(c) => sub.batch([
+    Page.Clock(c) => sub.Batch([
       visibility,
-      sub.map(clock.subscriptions(c), Msg.ClockMsg),
+      sub.Map(clock.subscriptions(c), Msg.ClockMsg),
     ]),
     _ => visibility,
   }
@@ -115,63 +120,61 @@ fn view(model: Model) -> arce.Document<Msg> {
     Page.Home => ("Arce", home(model)),
     Page.Counter(c) => (
       "Counter · Arce",
-      html.map(counter.view(c), Msg.CounterMsg),
+      html.Map(counter.view(c), Msg.CounterMsg),
     ),
-    Page.Todos(t) => ("Todos · Arce", html.map(todos.view(t), Msg.TodosMsg)),
-    Page.Clock(c) => ("Clock · Arce", html.map(clock.view(c), Msg.ClockMsg)),
+    Page.Todos(t) => ("Todos · Arce", html.Map(todos.view(t), Msg.TodosMsg)),
+    Page.Clock(c) => ("Clock · Arce", html.Map(clock.view(c), Msg.ClockMsg)),
     Page.NotFound => ("Not found · Arce", not_found()),
   }
-  arce.Document {
-    title,
-    body: [
-      html.header([], [
-        html.a([html.href("/"), html.class("brand")], [html.text("arce")]),
-        html.nav([], [
-          nav_link(model.url, "/counter", "Counter"),
-          nav_link(model.url, "/todos", "Todos"),
-          nav_link(model.url, "/clock", "Clock"),
-        ]),
+  let body: Slice<html.Html<Msg>> = [
+    html.Header([], [
+      html.A([html.Href("/"), html.Class("brand")], [html.Text("arce")]),
+      html.Nav([], [
+        nav_link(model.url, "/counter", "Counter"),
+        nav_link(model.url, "/todos", "Todos"),
+        nav_link(model.url, "/clock", "Clock"),
       ]),
-      html.main_([], [content]),
-    ],
-  }
+    ]),
+    html.Main([], [content]),
+  ]
+  arce.Document { Title: title, Body: body }
 }
 
 fn nav_link(current: arce.Url, href: string, label: string) -> html.Html<Msg> {
-  html.a([html.href(href), html.classes([("active", current.path == href)])], [
-    html.text(label),
+  html.A([html.Href(href), html.ClassIf("active", current.Path == href)], [
+    html.Text(label),
   ])
 }
 
 fn home(model: Model) -> html.Html<Msg> {
   let tab = if model.visible { "visible" } else { "hidden" }
-  html.section([html.class("card")], [
-    html.h1([], [html.text("The Elm Architecture, in Lisette")]),
-    html.p([], [
-      html.text(
+  html.Section([html.Class("card")], [
+    html.H1([], [html.Text("The Elm Architecture, in Lisette")]),
+    html.P([], [
+      html.Text(
         "This page was rendered on the server by the same Lisette program that now runs in your browser as WebAssembly. ",
       ),
-      html.text(
+      html.Text(
         "Links navigate without reloading, and every effect goes through ",
       ),
-      html.code([], [html.text("update")]),
-      html.text("."),
+      html.Code([], [html.Text("update")]),
+      html.Text("."),
     ]),
-    html.div([html.class("row")], [
-      html.button([html.on_click(Msg.Greet)], [
-        html.text("Say hello through a port"),
+    html.Div([html.Class("row")], [
+      html.Button([html.OnClick(Msg.Greet)], [
+        html.Text("Say hello through a port"),
       ]),
-      html.span([html.class("muted")], [
-        html.text("This tab is " + tab + " (also reported through a port)."),
+      html.Span([html.Class("muted")], [
+        html.Text("This tab is " + tab + " (also reported through a port)."),
       ]),
     ]),
   ])
 }
 
 fn not_found() -> html.Html<Msg> {
-  html.section([html.class("card")], [
-    html.h2([], [html.text("Not found")]),
-    html.p([], [html.a([html.href("/")], [html.text("Go home")])]),
+  html.Section([html.Class("card")], [
+    html.H2([], [html.Text("Not found")]),
+    html.P([], [html.A([html.Href("/")], [html.Text("Go home")])]),
   ])
 }
 
@@ -180,20 +183,11 @@ const HEAD = "<link rel=\"stylesheet\" href=\"/style.css\"><script src=\"/ports.
 /// Server settings, built only on the server.
 fn server() -> arce.Config {
   let mut store = api.new_store()
-  arce.Config {
-    head: HEAD,
-    api: |req: arce.Request| api.handle(&store, req),
-    ..arce.default_config(),
-  }
+  arce.DefaultConfig()
+    |> arce.WithHead(HEAD)
+    |> arce.WithApi("/api/", |req: arce.Request| api.handle(&store, req))
 }
 
 fn main() {
-  let app = arce.App {
-    init,
-    update,
-    view,
-    subscriptions,
-    on_url_change: Msg.UrlChanged,
-  }
-  arce.run(app, server)
+  arce.Run(init, update, view, subscriptions, Msg.UrlChanged, server)
 }
